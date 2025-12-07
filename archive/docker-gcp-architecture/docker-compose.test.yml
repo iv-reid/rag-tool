@@ -1,0 +1,269 @@
+version: "3.9"
+
+# Docker Compose configuration for isolated test execution
+# This setup provides all external dependencies needed to run the complete test suite
+# without requiring 8GB of production services running locally.
+
+services:
+  # ============================================================================
+  # Test Infrastructure Dependencies
+  # ============================================================================
+
+  # PostgreSQL - Materialize-compatible test database
+  postgres-test:
+    image: postgres:16-alpine
+    container_name: test-postgres
+    environment:
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpass
+      POSTGRES_DB: testdb
+    ports:
+      - "5433:5432"
+    networks:
+      - test-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testuser -d testdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - ./mz/test_fixtures.sql:/docker-entrypoint-initdb.d/01_fixtures.sql:ro
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  # Redpanda - Lightweight Kafka-compatible broker for tests
+  redpanda-test:
+    image: redpandadata/redpanda:v24.1.7
+    container_name: test-redpanda
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19093
+      - --advertise-kafka-addr=internal://redpanda-test:9092,external://localhost:19093
+    ports:
+      - "19093:19093"
+    networks:
+      - test-net
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    tmpfs:
+      - /var/lib/redpanda/data
+
+  # Qdrant - Vector database for embedding tests
+  qdrant-test:
+    image: qdrant/qdrant:v1.11.0
+    container_name: test-qdrant
+    ports:
+      - "6335:6333"
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: "6334"
+    networks:
+      - test-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:6333/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    tmpfs:
+      - /qdrant/storage
+
+  # ============================================================================
+  # Test Runner Containers
+  # ============================================================================
+
+  # Utils Test Runner - Shared utilities tests (no external dependencies)
+  utils-test:
+    build:
+      context: ./utils
+      dockerfile: ../Dockerfile.test.utils
+    container_name: test-utils
+    environment:
+      PYTHONUNBUFFERED: "1"
+      LOG_LEVEL: DEBUG
+    networks:
+      - test-net
+    volumes:
+      - ./test-results:/test-results
+      - ./coverage:/coverage
+    command: >
+      pytest
+      --verbose
+      --color=yes
+      --cov=.
+      --cov-report=xml:/coverage/utils-coverage.xml
+      --cov-report=html:/coverage/utils-html
+      --cov-report=term
+      --junitxml=/test-results/utils-junit.xml
+      tests/
+
+  # API Test Runner - FastAPI service tests
+  api-test:
+    build:
+      context: ./api
+      dockerfile: ../Dockerfile.test.api
+    container_name: test-api
+    environment:
+      DATABASE_URL: postgresql://testuser:testpass@postgres-test:5432/testdb
+      PYTHONUNBUFFERED: "1"
+      LOG_LEVEL: DEBUG
+    networks:
+      - test-net
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+    volumes:
+      - ./test-results:/test-results
+      - ./coverage:/coverage
+    command: >
+      pytest
+      --verbose
+      --color=yes
+      --cov=.
+      --cov-report=xml:/coverage/api-coverage.xml
+      --cov-report=html:/coverage/api-html
+      --cov-report=term
+      --junitxml=/test-results/api-junit.xml
+      tests/
+
+  # RAG Test Runner - RAG service tests
+  rag-test:
+    build:
+      context: ./rag
+      dockerfile: ../Dockerfile.test.rag
+    container_name: test-rag
+    environment:
+      DATABASE_URL: postgresql://testuser:testpass@postgres-test:5432/testdb
+      QDRANT_URL: http://qdrant-test:6333
+      QDRANT_COLLECTION: test_item_chunks
+      OLLAMA_URL: http://mock-ollama:11434
+      LLM: test-model
+      EMB_MODEL: sentence-transformers/all-MiniLM-L6-v2
+      TOPK: 5
+      USE_RERANK: false
+      MAX_CONTEXT_LENGTH: 2048
+      LLM_TIMEOUT: 30
+      MAX_CONCURRENT_LLM: 2
+      PYTHONUNBUFFERED: "1"
+      LOG_LEVEL: DEBUG
+    networks:
+      - test-net
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      qdrant-test:
+        condition: service_healthy
+    volumes:
+      - ./test-results:/test-results
+      - ./coverage:/coverage
+    command: >
+      pytest
+      --verbose
+      --color=yes
+      --cov=.
+      --cov-report=xml:/coverage/rag-coverage.xml
+      --cov-report=html:/coverage/rag-html
+      --cov-report=term
+      --junitxml=/test-results/rag-junit.xml
+      tests/
+
+  # Embedder Test Runner - Embedder service tests
+  embedder-test:
+    build:
+      context: ./embedder
+      dockerfile: ../Dockerfile.test.embedder
+    container_name: test-embedder
+    environment:
+      KAFKA_BROKERS: redpanda-test:9092
+      KAFKA_GROUP_ID: test-embedder-group
+      KAFKA_TOPIC: test-items
+      DLQ_TOPIC: test-items-dlq
+      QDRANT_URL: http://qdrant-test:6333
+      QDRANT_COLLECTION: test_item_chunks
+      EMB_MODEL: sentence-transformers/all-MiniLM-L6-v2
+      CHUNK_SIZE: 512
+      CHUNK_OVERLAP: 50
+      BATCH_SIZE: 16
+      MAX_RETRIES: 2
+      RETRY_BACKOFF_MS: 500
+      PYTHONUNBUFFERED: "1"
+      LOG_LEVEL: DEBUG
+    networks:
+      - test-net
+    depends_on:
+      redpanda-test:
+        condition: service_healthy
+      qdrant-test:
+        condition: service_healthy
+    volumes:
+      - ./test-results:/test-results
+      - ./coverage:/coverage
+    command: >
+      pytest
+      --verbose
+      --color=yes
+      --cov=.
+      --cov-report=xml:/coverage/embedder-coverage.xml
+      --cov-report=html:/coverage/embedder-html
+      --cov-report=term
+      --junitxml=/test-results/embedder-junit.xml
+      tests/
+
+  # ============================================================================
+  # Integration Test Runner - E2E tests across all services
+  # ============================================================================
+
+  integration-test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test.integration
+    container_name: test-integration
+    environment:
+      DATABASE_URL: postgresql://testuser:testpass@postgres-test:5432/testdb
+      KAFKA_BROKERS: redpanda-test:9092
+      QDRANT_URL: http://qdrant-test:6333
+      QDRANT_COLLECTION: test_integration
+      API_URL: http://api-test:8000
+      RAG_URL: http://rag-test:9000
+      PYTHONUNBUFFERED: "1"
+      LOG_LEVEL: DEBUG
+    networks:
+      - test-net
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redpanda-test:
+        condition: service_healthy
+      qdrant-test:
+        condition: service_healthy
+    volumes:
+      - ./test-results:/test-results
+      - ./coverage:/coverage
+    profiles:
+      - integration
+    command: >
+      pytest
+      --verbose
+      --color=yes
+      --junitxml=/test-results/integration-junit.xml
+      tests/integration/
+
+networks:
+  test-net:
+    driver: bridge
+    name: stream-lakehouse-test-network
+
+volumes:
+  test-results:
+  coverage:

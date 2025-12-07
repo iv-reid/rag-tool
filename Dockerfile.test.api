@@ -1,0 +1,44 @@
+# Test Runner for API Service
+# Container for running API tests with PostgreSQL connectivity
+
+FROM python:3.11-slim
+
+LABEL maintainer="stream-lakehouse-team"
+LABEL description="Test runner for API service"
+
+# Set working directory
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libpq-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy API requirements first for layer caching
+COPY api/requirements.txt /app/requirements.txt
+
+# Install Python dependencies (including dev dependencies)
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Install additional test dependencies not in requirements.txt
+RUN pip install --no-cache-dir \
+    hypothesis==6.115.3
+
+# Copy API source code
+COPY api/ /app/
+
+# Create directories for test outputs
+RUN mkdir -p /test-results /coverage
+
+# Set Python path
+ENV PYTHONPATH=/app
+ENV PYTHONUNBUFFERED=1
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD python -c 'import sys; sys.exit(0)'
+
+# Default command runs all tests
+CMD ["pytest", "--verbose", "--color=yes", "tests/"]

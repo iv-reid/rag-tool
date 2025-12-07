@@ -1,0 +1,37 @@
+# FastAPI and server
+fastapi==0.115.0
+uvicorn[standard]==0.31.0
+pydantic==2.9.2
+
+# Vector store
+qdrant-client==1.11.3
+
+# Database
+psycopg[binary]==3.2.3
+
+# Embeddings
+sentence-transformers==3.2.0
+torch==2.5.0
+
+# LLM client
+httpx==0.27.2
+orjson==3.10.7
+
+# Type checking (dev)
+mypy==1.13.0
+types-psycopg2==2.9.21.20241019
+
+# Testing (dev)
+pytest==8.3.3
+pytest-asyncio==0.24.0
+pytest-cov==6.0.0
+hypothesis==6.115.3
+
+# Code quality (dev)
+ruff==0.7.1
+black==24.10.0
+isort==5.13.2
+
+# Security scanning (dev)
+bandit==1.7.10
+pip-audit==2.7.3

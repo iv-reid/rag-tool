@@ -1,0 +1,32 @@
+# FastAPI and ASGI server
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+
+# Database
+asyncpg>=0.29.0
+psycopg2-binary>=2.9.9
+
+# Validation and settings
+pydantic>=2.9.0
+pydantic-settings>=2.5.0
+
+# Structured logging
+structlog>=24.4.0
+python-json-logger>=2.0.7
+
+# Observability
+opentelemetry-api>=1.27.0
+opentelemetry-sdk>=1.27.0
+opentelemetry-instrumentation-fastapi>=0.48b0
+prometheus-client>=0.20.0
+
+# Authentication
+PyJWT>=2.9.0
+cryptography>=43.0.0
+
+# Caching (optional)
+redis>=5.1.0
+
+# HTTP client for health checks
+requests>=2.32.0

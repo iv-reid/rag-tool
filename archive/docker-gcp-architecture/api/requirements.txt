@@ -1,0 +1,41 @@
+# Web Framework
+fastapi==0.109.2
+uvicorn[standard]==0.27.1
+python-multipart==0.0.9
+
+# Database Connectivity
+psycopg[binary,pool]==3.1.18
+psycopg-pool==3.2.1
+
+# Observability - OpenTelemetry
+opentelemetry-api==1.23.0
+opentelemetry-sdk==1.23.0
+opentelemetry-instrumentation-fastapi==0.44b0
+opentelemetry-instrumentation-psycopg==0.44b0
+opentelemetry-exporter-otlp==1.23.0
+
+# Configuration & Environment
+python-dotenv==1.0.1
+
+# Type Checking (development)
+mypy==1.8.0
+types-psycopg2==2.9.21.20240201
+
+# Linting & Formatting (development)
+ruff==0.2.2
+black==24.2.0
+isort==5.13.2
+
+# Testing (development)
+pytest==8.0.2
+pytest-asyncio==0.23.5
+pytest-cov==4.1.0
+httpx==0.26.0
+pytest-mock==3.12.0
+
+# Security Scanning (development)
+bandit==1.7.7
+pip-audit==2.7.0
+
+# Utilities
+orjson==3.9.15

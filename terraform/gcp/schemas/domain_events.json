@@ -1,0 +1,86 @@
+[
+  {
+    "name": "event_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Unique event identifier (UUID)"
+  },
+  {
+    "name": "event_type",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Event type (e.g., 'account.created', 'proposal.signed')"
+  },
+  {
+    "name": "occurred_at",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "When the event occurred (ISO 8601 timestamp)"
+  },
+  {
+    "name": "aggregate_type",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Type of aggregate (e.g., 'Account', 'Proposal', 'Project')"
+  },
+  {
+    "name": "aggregate_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Unique identifier of the aggregate (UUID)"
+  },
+  {
+    "name": "aggregate_version",
+    "type": "INT64",
+    "mode": "REQUIRED",
+    "description": "Version number of the aggregate after this event"
+  },
+  {
+    "name": "actor_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "User ID who triggered the event"
+  },
+  {
+    "name": "actor_role",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Role of the actor (e.g., 'admin', 'client', 'pm')"
+  },
+  {
+    "name": "account_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Account ID for multi-tenancy (client scoping)"
+  },
+  {
+    "name": "privacy_level",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Privacy classification (PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED)"
+  },
+  {
+    "name": "correlation_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Correlation ID for tracing related events"
+  },
+  {
+    "name": "causation_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "ID of the event that caused this event"
+  },
+  {
+    "name": "data",
+    "type": "JSON",
+    "mode": "REQUIRED",
+    "description": "Event payload (JSON object with event-specific data)"
+  },
+  {
+    "name": "ingestion_time",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "When the event was ingested into BigQuery"
+  }
+]

@@ -1,0 +1,484 @@
+version: "3.9"
+
+services:
+  # Redpanda - Kafka-compatible event streaming platform
+  redpanda:
+    image: redpandadata/redpanda:v24.1.7
+    container_name: stream-lakehouse-redpanda
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=1G
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr=internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr=internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+    ports:
+      - "19092:19092"
+      - "18081:18081"
+      - "18082:18082"
+      - "9644:9644"
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    networks:
+      - lakehouse-net
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  # Redpanda Console - Web UI for Redpanda
+  redpanda-console:
+    image: redpandadata/console:v2.4.0
+    container_name: stream-lakehouse-console
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_SCHEMAREGISTRY_ENABLED: "true"
+      KAFKA_SCHEMAREGISTRY_URLS: http://redpanda:8081
+    ports:
+      - "8080:8080"
+    networks:
+      - lakehouse-net
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8080/admin/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Materialize - Streaming SQL database
+  materialize:
+    image: materialize/materialized:v0.90.0
+    container_name: stream-lakehouse-materialize
+    command: >
+      --workers=1
+      --disable-telemetry
+    ports:
+      - "6875:6875"
+    volumes:
+      - materialize_data:/mzdata
+      - ./mz:/mz:ro
+    networks:
+      - lakehouse-net
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 6875 -U materialize"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # mzcli - Materialize SQL client for admin tasks
+  mzcli:
+    image: ghcr.io/materializeinc/mzcli:latest
+    container_name: stream-lakehouse-mzcli
+    networks:
+      - lakehouse-net
+    depends_on:
+      materialize:
+        condition: service_healthy
+    volumes:
+      - ./mz:/mz:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+    restart: unless-stopped
+
+  # Qdrant - Vector database for embeddings
+  qdrant:
+    image: qdrant/qdrant:v1.11.0
+    container_name: stream-lakehouse-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: "6334"
+    networks:
+      - lakehouse-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:6333/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Ollama - Local LLM runtime
+  ollama:
+    image: ollama/ollama:latest
+    container_name: stream-lakehouse-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - lakehouse-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:11434/api/tags || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # Command API - Write operations (CQRS write side)
+  api-command:
+    build:
+      context: .
+      dockerfile: services/api_command/Dockerfile
+    container_name: stream-lakehouse-api-command
+    environment:
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-redpanda:9092}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      JSON_LOGS: ${JSON_LOGS:-true}
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "8000:8000"
+    networks:
+      - lakehouse-net
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Read API - Query operations (CQRS read side)
+  # Reads from Materialize materialized views
+  api-read:
+    build:
+      context: .
+      dockerfile: services/api_read/Dockerfile
+    container_name: stream-lakehouse-api-read
+    environment:
+      # Database connection
+      MATERIALIZE_DSN: ${MATERIALIZE_DSN:-postgresql://materialize@materialize:6875/materialize}
+      MATERIALIZE_POOL_MIN: ${MATERIALIZE_POOL_MIN:-5}
+      MATERIALIZE_POOL_MAX: ${MATERIALIZE_POOL_MAX:-20}
+
+      # JWT Authentication
+      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+
+      # Caching
+      CACHE_ENABLED: ${CACHE_ENABLED:-true}
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-30}
+
+      # Server configuration
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      JSON_LOGS: ${JSON_LOGS:-true}
+      PYTHONUNBUFFERED: "1"
+
+      # CORS (comma-separated origins)
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:3002}
+    ports:
+      - "8001:8001"
+    networks:
+      - lakehouse-net
+    depends_on:
+      materialize:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8001/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # Enhanced Embedder Service - Multi-topic event consumer with embeddings
+  embedder-enhanced:
+    build:
+      context: .
+      dockerfile: services/embedder_enhanced/Dockerfile
+    container_name: stream-lakehouse-embedder-enhanced
+    environment:
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-redpanda:9092}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      EMB_MODEL: ${EMB_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      CHUNK_SIZE: ${CHUNK_SIZE:-600}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-100}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      JSON_LOGS: ${JSON_LOGS:-true}
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - lakehouse-net
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import sys; sys.exit(0)' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Enhanced RAG Service - AI-powered Q&A and document generation
+  rag-enhanced:
+    build:
+      context: .
+      dockerfile: services/rag_enhanced/Dockerfile
+    container_name: stream-lakehouse-rag-enhanced
+    environment:
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434}
+      LLM_MODEL: ${LLM_MODEL:-llama3.2}
+      EMB_MODEL: ${EMB_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      MAX_CONTEXT_TOKENS: ${MAX_CONTEXT_TOKENS:-3000}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.7}
+      SEARCH_TOP_K: ${SEARCH_TOP_K:-5}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      JSON_LOGS: ${JSON_LOGS:-true}
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "9000:9000"
+    networks:
+      - lakehouse-net
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9000/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # Saga Worker - Long-running workflow orchestration
+  saga-worker:
+    build:
+      context: .
+      dockerfile: services/sagas/Dockerfile
+    container_name: stream-lakehouse-saga-worker
+    environment:
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-redpanda:9092}
+      MATERIALIZE_DSN: ${MATERIALIZE_DSN:-postgresql://materialize@materialize:6875/materialize}
+      SAGA_CONSUMER_GROUP: ${SAGA_CONSUMER_GROUP:-saga-worker}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      JSON_LOGS: ${JSON_LOGS:-true}
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - lakehouse-net
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      materialize:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import sys; sys.exit(0)' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # Prometheus - Metrics collection and storage
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: stream-lakehouse-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--web.enable-lifecycle'
+      - '--storage.tsdb.retention.time=30d'
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    networks:
+      - lakehouse-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9090/-/healthy || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Grafana - Metrics visualization and dashboards
+  grafana:
+    image: grafana/grafana:11.0.0
+    container_name: stream-lakehouse-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_HTTP_PORT: "3001"
+      GF_INSTALL_PLUGINS: "grafana-piechart-panel"
+      GF_FEATURE_TOGGLES_ENABLE: "traceqlEditor"
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./infra/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./infra/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks:
+      - lakehouse-net
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3001/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Loki - Log aggregation system
+  loki:
+    image: grafana/loki:3.0.0
+    container_name: stream-lakehouse-loki
+    command: -config.file=/etc/loki/loki-config.yml
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./infra/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/tmp/loki
+    networks:
+      - lakehouse-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3100/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Promtail - Log collection agent
+  promtail:
+    image: grafana/promtail:3.0.0
+    container_name: stream-lakehouse-promtail
+    command: -config.file=/etc/promtail/promtail-config.yml
+    volumes:
+      - ./infra/loki/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - promtail_positions:/tmp
+    networks:
+      - lakehouse-net
+    depends_on:
+      loki:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9080/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Client Portal - Next.js frontend for clients
+  client-portal:
+    build:
+      context: ./apps/client-portal
+      dockerfile: Dockerfile
+    container_name: stream-lakehouse-client-portal
+    environment:
+      NEXT_PUBLIC_API_READ_URL: http://api-read:8001
+      NEXT_PUBLIC_RAG_URL: http://rag-enhanced:9000
+    ports:
+      - "3000:3000"
+    networks:
+      - lakehouse-net
+    depends_on:
+      - api-read
+      - rag-enhanced
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # Admin Portal - Next.js frontend for operations
+  admin-portal:
+    build:
+      context: ./apps/admin-portal
+      dockerfile: Dockerfile
+    container_name: stream-lakehouse-admin-portal
+    environment:
+      NEXT_PUBLIC_API_COMMAND_URL: http://api-command:8000
+      NEXT_PUBLIC_API_READ_URL: http://api-read:8001
+      NEXT_PUBLIC_RAG_URL: http://rag-enhanced:9000
+    ports:
+      - "3002:3002"
+    networks:
+      - lakehouse-net
+    depends_on:
+      - api-command
+      - api-read
+      - rag-enhanced
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3002/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+networks:
+  lakehouse-net:
+    driver: bridge
+    name: stream-lakehouse-network
+
+volumes:
+  redpanda_data:
+    name: stream-lakehouse-redpanda-data
+  materialize_data:
+    name: stream-lakehouse-materialize-data
+  qdrant_data:
+    name: stream-lakehouse-qdrant-data
+  ollama_data:
+    name: stream-lakehouse-ollama-data
+  prometheus_data:
+    name: stream-lakehouse-prometheus-data
+  grafana_data:
+    name: stream-lakehouse-grafana-data
+  loki_data:
+    name: stream-lakehouse-loki-data
+  promtail_positions:
+    name: stream-lakehouse-promtail-positions

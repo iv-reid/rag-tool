@@ -1,0 +1,207 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://example.com/schemas/item_event.json",
+  "title": "ItemEvent",
+  "description": "Schema for ItemCreated and ItemUpdated events in the Stream-Lakehouse-RAG system",
+  "type": "object",
+  "required": [
+    "event_type",
+    "id",
+    "path",
+    "kind",
+    "version",
+    "ts",
+    "schema_version"
+  ],
+  "properties": {
+    "event_type": {
+      "type": "string",
+      "enum": ["ItemCreated", "ItemUpdated", "ItemDeleted"],
+      "description": "Type of event (ItemCreated, ItemUpdated, or ItemDeleted)"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique identifier for the item"
+    },
+    "parent_id": {
+      "type": ["string", "null"],
+      "description": "ID of parent item (null for root items)"
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/",
+      "description": "Full path to the item (must start with /)"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["file", "folder", "page", "section", "document"],
+      "description": "Type of item"
+    },
+    "metadata": {
+      "type": ["object", "null"],
+      "description": "Optional metadata about the item",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Human-readable title"
+        },
+        "lang": {
+          "type": "string",
+          "pattern": "^[a-z]{2}(-[A-Z]{2})?$",
+          "description": "Language code (e.g., 'en', 'en-US')"
+        },
+        "author": {
+          "type": "string",
+          "description": "Author of the item"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tags associated with the item"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp"
+        },
+        "acl": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Access control list (user/group IDs with access)"
+        },
+        "mime_type": {
+          "type": "string",
+          "description": "MIME type for file items"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Size in bytes"
+        }
+      },
+      "additionalProperties": true
+    },
+    "data": {
+      "type": ["object", "null"],
+      "description": "Actual content of the item",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Text content for embedding and RAG"
+        },
+        "html": {
+          "type": "string",
+          "description": "HTML content if applicable"
+        },
+        "markdown": {
+          "type": "string",
+          "description": "Markdown content if applicable"
+        },
+        "raw": {
+          "type": "string",
+          "description": "Raw content in original format"
+        },
+        "structured": {
+          "type": "object",
+          "description": "Structured data (JSON)",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Version number of this item (monotonically increasing)"
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp when event was created (ISO 8601 format)"
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Version of this schema (for evolution compatibility)",
+      "const": 1
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "event_type": "ItemCreated",
+      "id": "doc-123",
+      "parent_id": "folder-456",
+      "path": "/docs/architecture/overview.md",
+      "kind": "page",
+      "metadata": {
+        "title": "Architecture Overview",
+        "lang": "en",
+        "author": "engineering-team",
+        "tags": ["architecture", "documentation"],
+        "created_at": "2025-01-15T10:30:00Z",
+        "updated_at": "2025-01-15T10:30:00Z",
+        "acl": ["team:engineering", "user:alice"]
+      },
+      "data": {
+        "text": "This document describes the overall architecture of our system...",
+        "markdown": "# Architecture Overview\n\nThis document describes...",
+        "structured": {
+          "sections": ["Introduction", "Components", "Data Flow"]
+        }
+      },
+      "version": 1,
+      "ts": "2025-01-15T10:30:00Z",
+      "schema_version": 1
+    },
+    {
+      "event_type": "ItemUpdated",
+      "id": "doc-123",
+      "parent_id": "folder-456",
+      "path": "/docs/architecture/overview.md",
+      "kind": "page",
+      "metadata": {
+        "title": "Architecture Overview - Updated",
+        "lang": "en",
+        "author": "engineering-team",
+        "tags": ["architecture", "documentation", "updated"],
+        "created_at": "2025-01-15T10:30:00Z",
+        "updated_at": "2025-01-15T14:45:00Z",
+        "acl": ["team:engineering", "user:alice"]
+      },
+      "data": {
+        "text": "This document describes the overall architecture of our system. Updated with new components...",
+        "markdown": "# Architecture Overview\n\nThis document describes... [Updated content]",
+        "structured": {
+          "sections": ["Introduction", "Components", "Data Flow", "Security"]
+        }
+      },
+      "version": 2,
+      "ts": "2025-01-15T14:45:00Z",
+      "schema_version": 1
+    },
+    {
+      "event_type": "ItemDeleted",
+      "id": "doc-789",
+      "parent_id": null,
+      "path": "/docs/deprecated/old-guide.md",
+      "kind": "page",
+      "metadata": null,
+      "data": null,
+      "version": 3,
+      "ts": "2025-01-15T16:00:00Z",
+      "schema_version": 1
+    }
+  ]
+}

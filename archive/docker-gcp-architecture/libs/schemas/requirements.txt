@@ -1,0 +1,13 @@
+# Agency OS Schemas Library Requirements
+
+# Core dependencies
+pydantic>=2.5.0,<3.0.0
+pydantic-settings>=2.5.0,<3.0.0
+
+# Development dependencies (optional, install with: pip install -r requirements.txt -r requirements-dev.txt)
+# pytest>=7.4.0
+# pytest-cov>=4.1.0
+# black>=23.7.0
+# isort>=5.12.0
+# mypy>=1.5.0
+# ruff>=0.0.285

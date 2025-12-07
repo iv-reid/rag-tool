@@ -1,0 +1,49 @@
+# Test Runner for Embedder Service
+# Container for running embedder tests with Kafka and Qdrant
+
+FROM python:3.11-slim
+
+LABEL maintainer="stream-lakehouse-team"
+LABEL description="Test runner for embedder service"
+
+# Set working directory
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    g++ \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy embedder requirements first for layer caching
+COPY embedder/requirements.txt /app/requirements.txt
+
+# Install Python dependencies (including dev dependencies)
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Install additional test dependencies not in requirements.txt
+RUN pip install --no-cache-dir \
+    pytest-asyncio==0.24.0 \
+    hypothesis==6.115.3 \
+    pytest-timeout==2.3.1
+
+# Copy embedder source code
+COPY embedder/ /app/
+
+# Create directories for test outputs
+RUN mkdir -p /test-results /coverage
+
+# Set Python path
+ENV PYTHONPATH=/app
+ENV PYTHONUNBUFFERED=1
+
+# Disable tokenizers parallelism warning
+ENV TOKENIZERS_PARALLELISM=false
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD python -c 'import sys; sys.exit(0)'
+
+# Default command runs all tests
+CMD ["pytest", "--verbose", "--color=yes", "tests/"]

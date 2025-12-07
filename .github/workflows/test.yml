@@ -1,0 +1,389 @@
+name: CI/CD - Test & Quality
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+# Cancel in-progress runs for the same PR/branch
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  DOCKER_BUILDKIT: 1
+  COMPOSE_DOCKER_CLI_BUILD: 1
+
+jobs:
+  # ============================================================================
+  # Job 1: Code Quality & Security Scanning
+  # ============================================================================
+  lint-and-security:
+    name: Lint & Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install linting tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff==0.7.1 black==24.10.0 isort==5.13.2 mypy==1.13.0
+
+      - name: Run Ruff linter
+        run: |
+          ruff check api/ rag/ embedder/ utils/ --output-format=github
+        continue-on-error: false
+
+      - name: Run Black formatter check
+        run: |
+          black --check --diff api/ rag/ embedder/ utils/
+        continue-on-error: false
+
+      - name: Run isort import check
+        run: |
+          isort --check-only --diff api/ rag/ embedder/ utils/
+        continue-on-error: false
+
+      - name: Run MyPy type checking
+        run: |
+          mypy api/ --ignore-missing-imports || true
+          mypy rag/ --ignore-missing-imports || true
+          mypy embedder/ --ignore-missing-imports || true
+          mypy utils/ --ignore-missing-imports || true
+        continue-on-error: true
+
+      - name: Install security scanning tools
+        run: |
+          pip install bandit==1.7.10 pip-audit==2.7.3 safety==3.2.8
+
+      - name: Run Bandit security scan
+        run: |
+          bandit -r api/ rag/ embedder/ utils/ -f json -o bandit-report.json || true
+          bandit -r api/ rag/ embedder/ utils/ -f txt
+        continue-on-error: true
+
+      - name: Run pip-audit for known vulnerabilities
+        run: |
+          pip-audit --desc --format json --output pip-audit-report.json || true
+          pip-audit --desc || true
+        continue-on-error: true
+
+      - name: Upload security reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-reports
+          path: |
+            bandit-report.json
+            pip-audit-report.json
+          retention-days: 30
+
+  # ============================================================================
+  # Job 2: Unit Tests (Parallel Execution)
+  # ============================================================================
+  unit-tests:
+    name: Unit Tests - ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: lint-and-security
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [utils, api, rag, embedder]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Cache Docker layers
+        uses: actions/cache@v4
+        with:
+          path: /tmp/.buildx-cache
+          key: ${{ runner.os }}-buildx-${{ matrix.service }}-${{ hashFiles(format('{0}/requirements.txt', matrix.service)) }}
+          restore-keys: |
+            ${{ runner.os }}-buildx-${{ matrix.service }}-
+            ${{ runner.os }}-buildx-
+
+      - name: Create test results directories
+        run: |
+          mkdir -p test-results coverage
+
+      - name: Run ${{ matrix.service }} tests
+        run: |
+          docker compose -f docker-compose.test.yml up --build \
+            ${{ matrix.service }}-test \
+            $(if [ "${{ matrix.service }}" = "api" ]; then echo "postgres-test"; fi) \
+            $(if [ "${{ matrix.service }}" = "rag" ]; then echo "postgres-test qdrant-test"; fi) \
+            $(if [ "${{ matrix.service }}" = "embedder" ]; then echo "redpanda-test qdrant-test"; fi) \
+            --abort-on-container-exit \
+            --exit-code-from ${{ matrix.service }}-test
+        env:
+          COMPOSE_DOCKER_CLI_BUILD: 1
+          DOCKER_BUILDKIT: 1
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-${{ matrix.service }}
+          path: test-results/${{ matrix.service }}-junit.xml
+          retention-days: 30
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-${{ matrix.service }}
+          path: coverage/${{ matrix.service }}-coverage.xml
+          retention-days: 30
+
+      - name: Display test summary
+        if: always()
+        run: |
+          echo "### Test Results - ${{ matrix.service }}" >> $GITHUB_STEP_SUMMARY
+          if [ -f "test-results/${{ matrix.service }}-junit.xml" ]; then
+            echo "Tests completed. See artifacts for detailed results." >> $GITHUB_STEP_SUMMARY
+          else
+            echo "⚠️ Test results file not found" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Cleanup Docker resources
+        if: always()
+        run: |
+          docker compose -f docker-compose.test.yml down -v --remove-orphans
+
+  # ============================================================================
+  # Job 3: Integration Tests
+  # ============================================================================
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: unit-tests
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Cache Docker layers
+        uses: actions/cache@v4
+        with:
+          path: /tmp/.buildx-cache
+          key: ${{ runner.os }}-buildx-integration-${{ hashFiles('**/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-buildx-integration-
+            ${{ runner.os }}-buildx-
+
+      - name: Create test results directories
+        run: |
+          mkdir -p test-results coverage
+
+      - name: Run integration tests
+        run: |
+          docker compose -f docker-compose.test.yml --profile integration up --build \
+            --abort-on-container-exit \
+            --exit-code-from integration-test
+        continue-on-error: true
+        env:
+          COMPOSE_DOCKER_CLI_BUILD: 1
+          DOCKER_BUILDKIT: 1
+
+      - name: Upload integration test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-integration
+          path: test-results/integration-junit.xml
+          retention-days: 30
+
+      - name: Cleanup Docker resources
+        if: always()
+        run: |
+          docker compose -f docker-compose.test.yml down -v --remove-orphans
+
+  # ============================================================================
+  # Job 4: Coverage Report & Analysis
+  # ============================================================================
+  coverage-report:
+    name: Coverage Analysis
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    if: always()
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download all coverage reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: coverage-reports/
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install coverage tools
+        run: |
+          pip install coverage[toml]==7.6.1
+
+      - name: Display coverage summary
+        run: |
+          echo "## Coverage Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          for dir in coverage-reports/coverage-*/; do
+            service=$(basename "$dir" | sed 's/coverage-//')
+            echo "### $service" >> $GITHUB_STEP_SUMMARY
+            if [ -f "$dir/${service}-coverage.xml" ]; then
+              echo "✅ Coverage report generated" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "⚠️ No coverage report found" >> $GITHUB_STEP_SUMMARY
+            fi
+            echo "" >> $GITHUB_STEP_SUMMARY
+          done
+
+      - name: Upload to Codecov (if configured)
+        uses: codecov/codecov-action@v4
+        if: env.CODECOV_TOKEN != ''
+        with:
+          files: coverage-reports/coverage-*/*.xml
+          fail_ci_if_error: false
+          verbose: true
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        continue-on-error: true
+
+  # ============================================================================
+  # Job 5: Build Docker Images
+  # ============================================================================
+  build-images:
+    name: Build Production Images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: unit-tests
+
+    strategy:
+      matrix:
+        service: [api, rag, embedder]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Cache Docker layers
+        uses: actions/cache@v4
+        with:
+          path: /tmp/.buildx-cache
+          key: ${{ runner.os }}-buildx-prod-${{ matrix.service }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-buildx-prod-${{ matrix.service }}-
+            ${{ runner.os }}-buildx-
+
+      - name: Build ${{ matrix.service }} image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./${{ matrix.service }}
+          file: ./${{ matrix.service }}/Dockerfile
+          push: false
+          tags: stream-lakehouse-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=local,src=/tmp/.buildx-cache
+          cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
+
+      - name: Move cache
+        run: |
+          rm -rf /tmp/.buildx-cache
+          mv /tmp/.buildx-cache-new /tmp/.buildx-cache
+
+  # ============================================================================
+  # Job 6: SBOM Generation (Software Bill of Materials)
+  # ============================================================================
+  sbom-generation:
+    name: Generate SBOM
+    runs-on: ubuntu-latest
+    needs: build-images
+
+    strategy:
+      matrix:
+        service: [api, rag, embedder]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install cyclonedx-bom
+        run: |
+          pip install cyclonedx-bom==4.6.0
+
+      - name: Generate SBOM for ${{ matrix.service }}
+        run: |
+          if [ -f "${{ matrix.service }}/requirements.txt" ]; then
+            cyclonedx-py requirements \
+              --input-file ${{ matrix.service }}/requirements.txt \
+              --output-format json \
+              --output-file sbom-${{ matrix.service }}.json
+          fi
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.service }}
+          path: sbom-${{ matrix.service }}.json
+          retention-days: 90
+
+  # ============================================================================
+  # Job 7: Final Status Check
+  # ============================================================================
+  final-status:
+    name: Final Status
+    runs-on: ubuntu-latest
+    needs: [lint-and-security, unit-tests, integration-tests, build-images]
+    if: always()
+
+    steps:
+      - name: Check job results
+        run: |
+          echo "## CI/CD Pipeline Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Lint & Security: ${{ needs.lint-and-security.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Unit Tests: ${{ needs.unit-tests.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Integration Tests: ${{ needs.integration-tests.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Build Images: ${{ needs.build-images.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          if [ "${{ needs.lint-and-security.result }}" != "success" ] || \
+             [ "${{ needs.unit-tests.result }}" != "success" ] || \
+             [ "${{ needs.build-images.result }}" != "success" ]; then
+            echo "❌ Pipeline failed - see details above" >> $GITHUB_STEP_SUMMARY
+            exit 1
+          else
+            echo "✅ All required checks passed!" >> $GITHUB_STEP_SUMMARY
+          fi

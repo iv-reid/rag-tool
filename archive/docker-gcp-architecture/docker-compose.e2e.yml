@@ -1,0 +1,226 @@
+version: "3.9"
+
+# Docker Compose configuration for E2E testing
+# Provides isolated environment with all required services
+
+services:
+  # ============================================================================
+  # Infrastructure Services
+  # ============================================================================
+
+  postgres-e2e:
+    image: postgres:16-alpine
+    container_name: e2e-postgres
+    environment:
+      POSTGRES_USER: e2euser
+      POSTGRES_PASSWORD: e2epass
+      POSTGRES_DB: e2edb
+    ports:
+      - "5434:5432"
+    networks:
+      - e2e-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U e2euser -d e2edb"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+      start_period: 5s
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  redpanda-e2e:
+    image: redpandadata/redpanda:v24.1.7
+    container_name: e2e-redpanda
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19094
+      - --advertise-kafka-addr=internal://redpanda-e2e:9092,external://localhost:19094
+    ports:
+      - "19094:19094"
+      - "9645:9644"  # Admin API
+    networks:
+      - e2e-net
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true' || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    tmpfs:
+      - /var/lib/redpanda/data
+
+  qdrant-e2e:
+    image: qdrant/qdrant:v1.11.0
+    container_name: e2e-qdrant
+    ports:
+      - "6336:6333"
+      - "6337:6334"  # gRPC
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: "6334"
+    networks:
+      - e2e-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:6333/health || exit 1"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+      start_period: 5s
+    tmpfs:
+      - /qdrant/storage
+
+  # ============================================================================
+  # Application Services (for E2E tests)
+  # ============================================================================
+
+  api-e2e:
+    build:
+      context: ./api
+      dockerfile: ../Dockerfile.api
+    container_name: e2e-api
+    environment:
+      DATABASE_URL: postgresql://e2euser:e2epass@postgres-e2e:5432/e2edb
+      MIN_DB_CONNECTIONS: 2
+      MAX_DB_CONNECTIONS: 5
+      LOG_LEVEL: DEBUG
+      KAFKA_BROKERS: redpanda-e2e:9092
+      JWT_SECRET: e2e-test-secret-key-min-32-chars-long
+      ALLOW_INSECURE_JWT: "true"
+    ports:
+      - "8001:8000"
+    networks:
+      - e2e-net
+    depends_on:
+      postgres-e2e:
+        condition: service_healthy
+      redpanda-e2e:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  embedder-e2e:
+    build:
+      context: ./embedder
+      dockerfile: ../Dockerfile.embedder
+    container_name: e2e-embedder
+    environment:
+      KAFKA_BROKERS: redpanda-e2e:9092
+      KAFKA_GROUP_ID: e2e-embedder-group
+      KAFKA_TOPIC: test-items
+      DLQ_TOPIC: test-items-dlq
+      QDRANT_URL: http://qdrant-e2e:6333
+      QDRANT_COLLECTION: e2e_test_collection
+      EMB_MODEL: sentence-transformers/all-MiniLM-L6-v2
+      CHUNK_SIZE: 512
+      CHUNK_OVERLAP: 50
+      BATCH_SIZE: 16
+      MAX_RETRIES: 2
+      RETRY_BACKOFF_MS: 500
+      LOG_LEVEL: DEBUG
+    networks:
+      - e2e-net
+    depends_on:
+      redpanda-e2e:
+        condition: service_healthy
+      qdrant-e2e:
+        condition: service_healthy
+    profiles:
+      - with-embedder
+
+  rag-e2e:
+    build:
+      context: ./rag
+      dockerfile: ../Dockerfile.rag
+    container_name: e2e-rag
+    environment:
+      DATABASE_URL: postgresql://e2euser:e2epass@postgres-e2e:5432/e2edb
+      QDRANT_URL: http://qdrant-e2e:6333
+      QDRANT_COLLECTION: e2e_test_collection
+      OLLAMA_URL: http://mock-ollama:11434
+      LLM: test-model
+      EMB_MODEL: sentence-transformers/all-MiniLM-L6-v2
+      TOPK: 5
+      USE_RERANK: false
+      MAX_CONTEXT_LENGTH: 2048
+      LLM_TIMEOUT: 30
+      MAX_CONCURRENT_LLM: 2
+      LOG_LEVEL: DEBUG
+    ports:
+      - "9001:9000"
+    networks:
+      - e2e-net
+    depends_on:
+      postgres-e2e:
+        condition: service_healthy
+      qdrant-e2e:
+        condition: service_healthy
+    profiles:
+      - with-rag
+
+  # ============================================================================
+  # E2E Test Runner
+  # ============================================================================
+
+  e2e-test-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.e2e
+    container_name: e2e-test-runner
+    environment:
+      DATABASE_URL: postgresql://e2euser:e2epass@postgres-e2e:5432/e2edb
+      KAFKA_BROKERS: redpanda-e2e:9092
+      QDRANT_URL: http://qdrant-e2e:6333
+      API_URL: http://api-e2e:8000
+      RAG_URL: http://rag-e2e:9000
+      JWT_SECRET: e2e-test-secret-key-min-32-chars-long
+      ALLOW_INSECURE_JWT: "true"
+      PYTHONUNBUFFERED: "1"
+      LOG_LEVEL: DEBUG
+      PYTEST_ADDOPTS: "-v --tb=short --color=yes"
+    networks:
+      - e2e-net
+    depends_on:
+      postgres-e2e:
+        condition: service_healthy
+      redpanda-e2e:
+        condition: service_healthy
+      qdrant-e2e:
+        condition: service_healthy
+      api-e2e:
+        condition: service_healthy
+    volumes:
+      - ./tests/e2e:/app/tests/e2e:ro
+      - ./test-results:/app/test-results
+      - ./coverage:/app/coverage
+    command: >
+      pytest
+      tests/e2e/
+      --verbose
+      --color=yes
+      --tb=short
+      --maxfail=5
+      --timeout=300
+      --junitxml=/app/test-results/e2e-junit.xml
+      --html=/app/test-results/e2e-report.html
+      --self-contained-html
+    profiles:
+      - test
+
+networks:
+  e2e-net:
+    driver: bridge
+    name: stream-lakehouse-e2e-network
+
+volumes:
+  test-results:
+  coverage:

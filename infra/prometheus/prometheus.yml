@@ -1,0 +1,31 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'stream-lakehouse-agency-os'
+    environment: 'dev'
+
+scrape_configs:
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: 'api-command'
+    static_configs:
+      - targets: ['api-command:8000']
+    metrics_path: '/metrics'
+
+  - job_name: 'api-query'
+    static_configs:
+      - targets: ['api-query:8000']
+    metrics_path: '/metrics'
+
+  - job_name: 'rag-enhanced'
+    static_configs:
+      - targets: ['rag-enhanced:9000']
+    metrics_path: '/metrics'
+
+  - job_name: 'redpanda'
+    static_configs:
+      - targets: ['redpanda:9644']
+    metrics_path: '/metrics'

@@ -1,0 +1,30 @@
+# Example Terraform Variables
+# Copy this file to terraform.tfvars and customize
+
+# Required: Your GCP Project ID
+project_id = "your-gcp-project-id"
+
+# Optional: Override defaults
+
+# GCP region for resources (default: us-central1)
+# region = "us-central1"
+
+# BigQuery dataset ID (default: agency_os)
+# bigquery_dataset_id = "agency_os"
+
+# BigQuery location (default: US)
+# bigquery_location = "US"
+
+# Environment name (default: production)
+# environment = "production"
+
+# Vector embedding dimensions (default: 384)
+# vector_index_dimensions = 384
+
+# Resource labels
+# labels = {
+#   project     = "stream-lakehouse-rag"
+#   managed-by  = "terraform"
+#   environment = "production"
+#   team        = "platform"
+# }

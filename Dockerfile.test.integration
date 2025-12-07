@@ -1,0 +1,56 @@
+# Integration Test Runner
+# Container for running end-to-end integration tests across all services
+
+FROM python:3.11-slim
+
+LABEL maintainer="stream-lakehouse-team"
+LABEL description="Integration test runner"
+
+# Set working directory
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    g++ \
+    libpq-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy all service requirements for integration testing
+COPY api/requirements.txt /app/api-requirements.txt
+COPY rag/requirements.txt /app/rag-requirements.txt
+COPY embedder/requirements.txt /app/embedder-requirements.txt
+COPY utils/requirements.txt /app/utils-requirements.txt
+
+# Install all dependencies
+RUN pip install --no-cache-dir \
+    -r api-requirements.txt \
+    -r rag-requirements.txt \
+    -r embedder-requirements.txt \
+    -r utils-requirements.txt
+
+# Install additional test dependencies
+RUN pip install --no-cache-dir \
+    pytest==8.3.3 \
+    pytest-asyncio==0.24.0 \
+    pytest-timeout==2.3.1 \
+    httpx==0.27.2 \
+    hypothesis==6.115.3
+
+# Copy all source code
+COPY api/ /app/api/
+COPY rag/ /app/rag/
+COPY embedder/ /app/embedder/
+COPY utils/ /app/utils/
+
+# Create test directory structure
+RUN mkdir -p /app/tests/integration /test-results /coverage
+
+# Set Python path to include all services
+ENV PYTHONPATH=/app:/app/api:/app/rag:/app/embedder:/app/utils
+ENV PYTHONUNBUFFERED=1
+ENV TOKENIZERS_PARALLELISM=false
+
+# Default command runs integration tests
+CMD ["pytest", "--verbose", "--color=yes", "tests/integration/"]
